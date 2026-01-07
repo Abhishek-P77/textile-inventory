@@ -7,12 +7,16 @@ import { LayoutDashboard, Package, TrendingUp, AlertTriangle, Search, Plus, X, S
 import { loadStripe } from '@stripe/stripe-js'
 import { Elements, PaymentElement, useStripe, useElements } from '@stripe/react-stripe-js'
 
-// --- 1. CONFIGURATION ---
-// ⚠️ PASTE YOUR KEYS HERE
+// --- 1. CONFIGURATION (MUST BE HERE, OUTSIDE ANY FUNCTION) ---
+// We use 'import.meta.env' to read the variables you set in Vercel
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
 const supabaseKey = import.meta.env.VITE_SUPABASE_KEY
 const stripePublicKey = import.meta.env.VITE_STRIPE_PUBLIC_KEY
 const API_URL = import.meta.env.VITE_API_URL
+
+// Initialize Clients GLOBALLY so all pages can see them
+const supabase = createClient(supabaseUrl, supabaseKey)
+const stripePromise = loadStripe(stripePublicKey)
 
 // --- 2. MAIN COMPONENT ---
 function App() {
@@ -43,13 +47,13 @@ function LandingPage({ onGetStarted }) {
       <div className="absolute inset-0 bg-[linear-gradient(to_right,#80808012_1px,transparent_1px),linear-gradient(to_bottom,#80808012_1px,transparent_1px)] bg-[size:24px_24px]"></div>
       <div className="absolute inset-0 bg-gradient-to-b from-slate-950 via-transparent to-slate-950"></div>
       
-      {/* FIXED NAVBAR: Added w-full and responsive flex handling */}
+      {/* FIXED NAVBAR: Added flex-shrink-0 to prevent logo squishing */}
       <nav className="relative z-10 w-full max-w-7xl mx-auto px-6 py-6 flex flex-col sm:flex-row items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 bg-gradient-to-tr from-indigo-600 to-violet-600 rounded-xl flex items-center justify-center shadow-lg shadow-indigo-500/20">
+          <div className="w-10 h-10 flex-shrink-0 bg-gradient-to-tr from-indigo-600 to-violet-600 rounded-xl flex items-center justify-center shadow-lg shadow-indigo-500/20">
             <Package size={22} className="text-white"/>
           </div>
-          <span className="text-xl font-bold tracking-tight text-white">Textile360</span>
+          <span className="text-xl font-bold tracking-tight text-white whitespace-nowrap">Textile360</span>
         </div>
         <div className="flex gap-4">
           <button onClick={onGetStarted} className="px-5 py-2 text-sm font-medium text-slate-400 hover:text-white transition">Log In</button>
@@ -77,7 +81,7 @@ function LandingPage({ onGetStarted }) {
   )
 }
 
-// --- 4. AUTH PAGE ---
+// --- 4. AUTH PAGE (FIXED) ---
 function AuthPage({ onBack }) {
   const [isLogin, setIsLogin] = useState(true)
   const [email, setEmail] = useState('')
@@ -90,8 +94,16 @@ function AuthPage({ onBack }) {
   const handleAuth = async (e) => {
     e.preventDefault(); setLoading(true); setError(null)
     try {
-      if (isLogin) { const { error } = await supabase.auth.signInWithPassword({ email, password }); if (error) throw error } 
-      else { const { error } = await supabase.auth.signUp({ email, password, options: { data: { full_name: fullName, role: role } } }); if (error) throw error; alert("Account created! Please Log In.") }
+      if (isLogin) { 
+        // ⚠️ Uses the GLOBAL supabase client
+        const { error } = await supabase.auth.signInWithPassword({ email, password }); 
+        if (error) throw error 
+      } else { 
+        const { error } = await supabase.auth.signUp({ email, password, options: { data: { full_name: fullName, role: role } } }); 
+        if (error) throw error; 
+        alert("Account created! Please Log In.") 
+        setIsLogin(true)
+      }
     } catch (err) { setError(err.message) } finally { setLoading(false) }
   }
 
@@ -124,7 +136,7 @@ function AuthPage({ onBack }) {
   )
 }
 
-// --- 5. DASHBOARD (NO EXTERNAL IMPORTS TO PREVENT WHITE SCREEN) ---
+// --- 5. DASHBOARD LAYOUT (FULL FEATURES) ---
 function DashboardLayout({ session }) {
   const [materials, setMaterials] = useState([])
   const [myOrders, setMyOrders] = useState([])
@@ -226,14 +238,12 @@ function DashboardLayout({ session }) {
   const handleUpdateProfile = async (e) => { e.preventDefault(); const { error } = await supabase.auth.updateUser({ data: { full_name: e.target.fullName.value } }); setSettingsMsg(error ? error.message : "Profile Updated") }
   const handleUpdatePassword = async (e) => { e.preventDefault(); const { error } = await supabase.auth.updateUser({ password: e.target.password.value }); setSettingsMsg(error ? error.message : "Password Updated") }
   
-  // Single Buy Logic
   const openBuyModal = (item) => { setBuyItem(item); setBuyAmount(1); setCheckoutStep(1); setIsProcessingPayment(false); setShowBuyModal(true) }
   const handleProceedToPayment = (e) => { e.preventDefault(); if (buyAmount > buyItem.current_stock) return; setCheckoutStep(2); }
   const handleFinalPayment = async (e) => { e.preventDefault(); setIsProcessingPayment(true); setTimeout(async () => { const newStock = buyItem.current_stock - parseInt(buyAmount); await supabase.from('materials').update({ current_stock: newStock }).eq('id', buyItem.id); await supabase.from('orders').insert([{ user_email: userEmail, item_name: buyItem.name, category: buyItem.category, quantity: parseInt(buyAmount), date: new Date().toLocaleDateString(), status: 'Paid' }]); fetchMaterials(); fetchOrders(); setShowBuyModal(false); setIsProcessingPayment(false); alert("Paid!") }, 1500) }
 
   return (
     <div className={`flex h-screen font-sans overflow-hidden transition-colors duration-300 ${theme.bg} ${theme.text}`}>
-      {/* INTERNAL SIDEBAR COMPONENT */}
       <div className={`fixed inset-y-0 left-0 z-50 w-72 transform transition-transform duration-300 ease-in-out md:relative md:translate-x-0 ${mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'} flex flex-col border-r ${theme.sidebar}`}>
         <div className="p-6 flex items-center justify-between"><div className="flex items-center gap-3"><div className="w-8 h-8 bg-gradient-to-tr from-indigo-600 to-violet-600 rounded-lg flex items-center justify-center text-white shadow-lg shadow-indigo-500/30"><Package size={20}/></div><span className="text-xl font-bold tracking-tight">Textile360</span></div><button onClick={() => setMobileMenuOpen(false)} className={`md:hidden ${theme.textSub} hover:text-white`}><X size={24}/></button></div>
         <div className="px-6 mb-6"><div className={`rounded-xl p-3 border ${darkMode ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-100 border-slate-200'}`}><p className={`text-[10px] font-bold uppercase tracking-wider mb-1 ${theme.textSub}`}>Current Workspace</p><div className="flex items-center gap-2 text-indigo-500 font-bold capitalize"><CheckCircle size={14}/> {userRole}</div></div></div>
@@ -288,7 +298,6 @@ function DashboardLayout({ session }) {
         </div>
       </main>
 
-      {/* CHAT WIDGET & MODALS */}
       <ChatWidget API_URL={API_URL} userRole={userRole} darkMode={darkMode} />
       {showPaymentModal && <PaymentModal amount={calculateCartTotal()} onSuccess={handlePaymentSuccess} onClose={() => setShowPaymentModal(false)} darkMode={darkMode} />}
       {showCartModal && <div className="fixed inset-0 bg-black/60 z-50 flex items-center justify-center p-4"><div className={`w-full max-w-md p-6 rounded-3xl shadow-2xl ${theme.card}`}><div className="flex justify-between items-center mb-6"><h3 className="text-xl font-bold">Your Cart</h3><button onClick={()=>setShowCartModal(false)}><X/></button></div>{cart.length===0?<p className="text-center py-8 opacity-50">Empty Cart</p>:<div className="space-y-4 max-h-[50vh] overflow-y-auto">{cart.map(c=><div key={c.id} className="flex justify-between font-medium"><span>{c.name} (x{c.quantity})</span><span>${(getPrice(c.category)*c.quantity).toFixed(2)}</span></div>)}</div>}{cart.length>0&&<button onClick={()=>{setShowCartModal(false);setShowPaymentModal(true)}} className="w-full mt-6 bg-indigo-600 text-white py-3 rounded-xl font-bold">Checkout ${calculateCartTotal()}</button>}</div></div>}
@@ -299,7 +308,6 @@ function DashboardLayout({ session }) {
   )
 }
 
-// --- INTERNAL COMPONENT DEFINITIONS (TO PREVENT WHITE SCREEN) ---
 function ChatWidget({ API_URL, userRole, darkMode }) {
   const [showChat, setShowChat] = useState(false); const [messages, setMessages] = useState([{ sender: 'bot', text: 'Hi! I am TextileAI.' }]); const [input, setInput] = useState(''); const [isTyping, setIsTyping] = useState(false); const chatEndRef = useRef(null);
   useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: "smooth" }) }, [messages]);
@@ -310,7 +318,7 @@ function ChatWidget({ API_URL, userRole, darkMode }) {
 function PaymentModal({ amount, onSuccess, onClose, darkMode }) {
   const [clientSecret, setClientSecret] = useState('');
   useEffect(() => { fetch("http://127.0.0.1:8000/api/create-payment-intent", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ amount: Math.round(amount * 100) }) }).then(res => res.json()).then(data => setClientSecret(data.clientSecret)) }, [amount]);
-  return <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-[60]"><div className={`w-full max-w-md p-6 rounded-3xl ${darkMode ? 'bg-slate-900 text-white' : 'bg-white'}`}><div className="flex justify-between mb-4"><h3 className="text-xl font-bold">Pay ${amount}</h3><button onClick={onClose}><X/></button></div>{clientSecret ? <Elements stripe={stripePromise} options={{ clientSecret, appearance: { theme: darkMode ? 'night' : 'stripe' } }}><CheckoutForm onSuccess={onSuccess} /></Elements> : <Loader2 className="animate-spin mx-auto"/>}</div></div>
+  return <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-[60] animate-in fade-in"><div className={`w-full max-w-md p-6 rounded-3xl ${darkMode ? 'bg-slate-900 text-white' : 'bg-white'}`}><div className="flex justify-between mb-4"><h3 className="text-xl font-bold">Pay ${amount}</h3><button onClick={onClose}><X/></button></div>{clientSecret ? <Elements stripe={stripePromise} options={{ clientSecret, appearance: { theme: darkMode ? 'night' : 'stripe' } }}><CheckoutForm onSuccess={onSuccess} /></Elements> : <Loader2 className="animate-spin mx-auto"/>}</div></div>
 }
 
 function CheckoutForm({ onSuccess }) {
