@@ -2,8 +2,6 @@ fastapi
 uvicorn
 supabase
 python-dotenv
-pandas
-scikit-learn
 stripe
 pydantic
 python-multipart

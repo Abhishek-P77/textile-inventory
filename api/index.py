@@ -1,25 +1,20 @@
 from fastapi import FastAPI, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from typing import Optional, List
 from supabase import create_client, Client
-import pandas as pd
-from sklearn.linear_model import LinearRegression
 from datetime import datetime, timedelta
-import numpy as np
-import stripe # Make sure to run: pip install stripe
 import os
-from dotenv import load_dotenv # Run: pip install python-dotenv
+import random # Replaces numpy for random numbers
+import stripe
+from dotenv import load_dotenv
 
-load_dotenv() # Loads the .env file
+load_dotenv()
 
-# --- 1. CONFIGURATION ---
-# ⚠️ PASTE YOUR REAL KEYS HERE
+# --- CONFIGURATION ---
 supabase_url = os.getenv("SUPABASE_URL")
 supabase_key = os.getenv("SUPABASE_KEY")
 stripe.api_key = os.getenv("STRIPE_SECRET_KEY")
 
-# Connect to Supabase
 try:
     supabase: Client = create_client(supabase_url, supabase_key)
 except Exception as e:
@@ -27,16 +22,42 @@ except Exception as e:
 
 app = FastAPI()
 
-# --- 2. SECURITY (CORS) ---
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"], # Allows all origins (essential for localhost)
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# --- HELPER: Pure Python Linear Regression (No heavy libraries!) ---
+def calculate_trend(dates, quantities):
+    # Convert dates to day numbers (0, 1, 2...)
+    if not dates: return 0
+    start_date = dates[0]
+    x = [(d - start_date).days for d in dates]
+    y = quantities
+    n = len(x)
+    
+    if n < 2: return sum(y) / n if n > 0 else 0 # Return average if not enough data
+    
+    # Calculate Sums
+    sum_x = sum(x)
+    sum_y = sum(y)
+    sum_xy = sum(xi * yi for xi, yi in zip(x, y))
+    sum_xx = sum(xi * xi for xi in x)
+    
+    # Calculate Slope (m)
+    denominator = (n * sum_xx - sum_x**2)
+    if denominator == 0: return 0
+    m = (n * sum_xy - sum_x * sum_y) / denominator
+    
+    # Calculate Intercept (b)
+    b = (sum_y - m * sum_x) / n
+    
+    # Predict next 7 days
+    last_day = x[-1]
+    prediction_sum = 0
+    for i in range(1, 8):
+        future_day = last_day + i
+        predicted_val = m * future_day + b
+        prediction_sum += max(0, predicted_val) # Prevent negative numbers
+        
+    return int(prediction_sum)
 
-# --- 3. DATA MODELS ---
+# --- MODELS ---
 class Material(BaseModel):
     name: str
     category: str
@@ -45,71 +66,63 @@ class Material(BaseModel):
 
 class ChatRequest(BaseModel):
     question: str
-    role: str = "manager" # Default to manager if missing
+    role: str = "manager"
 
 class PaymentRequest(BaseModel):
     amount: int
 
-# --- 4. API ENDPOINTS ---
-
+# --- ENDPOINTS ---
 @app.get("/")
 def home():
-    return {"status": "Textile360 Backend Online 🚀"}
+    return {"status": "Textile360 Lite Backend Online 🚀"}
 
-# --- INVENTORY ENDPOINTS ---
 @app.get("/api/materials")
 def get_materials():
-    try:
-        response = supabase.table("materials").select("*").order("id").execute()
-        return response.data
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    response = supabase.table("materials").select("*").order("id").execute()
+    return response.data
 
 @app.post("/api/materials")
 def add_material(material: Material):
-    try:
-        response = supabase.table("materials").insert(material.dict()).execute()
-        return {"message": "Added", "data": response.data}
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    response = supabase.table("materials").insert(material.dict()).execute()
+    return {"message": "Added", "data": response.data}
 
-# --- AI ANALYTICS ENDPOINTS ---
 @app.post("/api/seed/{material_id}")
 def seed_history(material_id: int):
-    # Generates fake transaction history for the charts
+    # Generates fake transaction history
     existing = supabase.table("transactions").select("id").eq("material_id", material_id).limit(1).execute()
     if existing.data: return {"message": "History already exists"}
     
     fake_data = []
     today = datetime.now()
     for i in range(28): 
-        qty = max(1, int(np.random.normal(15, 5)))
+        # Pure python random logic
+        qty = max(1, int(random.gauss(15, 5))) 
         fake_data.append({
             "material_id": material_id, 
             "type": "OUT", 
             "quantity": qty, 
             "created_at": (today - timedelta(days=i)).isoformat()
         })
-    try:
-        supabase.table("transactions").insert(fake_data).execute()
-        return {"message": "Seeded"}
-    except Exception as e:
-        print(e)
-        return {"message": "Error seeding"}
+    supabase.table("transactions").insert(fake_data).execute()
+    return {"message": "Seeded"}
 
 @app.get("/api/forecast/{material_id}")
 def get_forecast(material_id: int):
-    # Linear Regression to predict demand
+    # Fetch data
     res = supabase.table("transactions").select("*").eq("material_id", material_id).eq("type", "OUT").execute()
     if not res.data or len(res.data) < 5: return {"predicted_7_day_demand": 0}
     
-    df = pd.DataFrame(res.data)
-    df['day_index'] = (pd.to_datetime(df['created_at']) - pd.to_datetime(df['created_at']).min()).dt.days
+    # Sort data by date
+    data = sorted(res.data, key=lambda x: x['created_at'])
     
-    model = LinearRegression().fit(df[['day_index']], df['quantity'])
-    # Predict next 7 days sum
-    pred = model.predict([[df['day_index'].max() + i] for i in range(1, 8)])
-    return {"predicted_7_day_demand": max(0, int(sum(pred)))}
+    # Extract dates and quantities
+    dates = [datetime.fromisoformat(item['created_at'].replace('Z', '')) for item in data]
+    quantities = [item['quantity'] for item in data]
+    
+    # Run our lightweight Math helper
+    prediction = calculate_trend(dates, quantities)
+    
+    return {"predicted_7_day_demand": prediction}
 
 @app.get("/api/advice/{material_id}")
 def get_advice(material_id: int):
@@ -126,7 +139,6 @@ def get_advice(material_id: int):
     if days_left < 7: return {"advice": f"⚠️ Critical: Stock runs out in {days_left} days."}
     return {"advice": f"Healthy: {days_left} days of supply remaining."}
 
-# --- SMART CHATBOT (ROLE AWARE) ---
 @app.post("/api/chat")
 def ai_chat(req: ChatRequest):
     q = req.question.lower()
@@ -137,38 +149,30 @@ def ai_chat(req: ChatRequest):
     except:
         return {"answer": "I cannot access the database right now."}
 
-    # 1. MANAGER (Full Access)
     if role == 'manager':
         if "low" in q:
             low = [m['name'] for m in data if m['current_stock'] < 50]
             if not low: return {"answer": "✅ No alerts. Inventory is optimized."}
             return {"answer": f"⚠️ Manager Alert: These items are critical: {', '.join(low[:5])}."}
         if "value" in q or "worth" in q:
-            total = sum(m['current_stock'] for m in data) * 15 # Avg cost assumption
+            total = sum(m['current_stock'] for m in data) * 15 
             return {"answer": f"💰 Total Inventory Valuation: ${total:,.2f}"}
 
-    # 2. CUSTOMER (Sales Focus)
     if role == 'customer':
         if "low" in q: return {"answer": "We have plenty of stock available for you!"}
         if "price" in q: return {"answer": "🏷️ Pricing: Silk $25, Wool $15, Linen $12."}
-        
-        # Check specific item availability
         for item in data:
             if item['name'].lower() in q:
                 if item['current_stock'] > 0: return {"answer": f"✨ Yes! {item['name']} is available. Add it to your cart!"}
                 else: return {"answer": f"Sorry, {item['name']} is currently out of stock."}
 
-    # 3. GENERIC FALLBACK
     if "hello" in q: return {"answer": f"Hello {role.capitalize()}! How can I help you with inventory?"}
-    if "total" in q: return {"answer": f"We currently have {sum(m['current_stock'] for m in data)} units across all categories."}
     
     return {"answer": "I can help with stock levels, pricing, or alerts. Try asking 'What is low on stock?'"}
 
-# --- STRIPE PAYMENTS ---
 @app.post("/api/create-payment-intent")
 def create_payment(req: PaymentRequest):
     try:
-        # Create a PaymentIntent with the order amount and currency
         intent = stripe.PaymentIntent.create(
             amount=req.amount,
             currency='usd',
@@ -176,6 +180,5 @@ def create_payment(req: PaymentRequest):
         )
         return {"clientSecret": intent.client_secret}
     except Exception as e:
-        # If Stripe key is missing or invalid, return error
         print(f"Stripe Error: {e}")
         raise HTTPException(status_code=400, detail=str(e))
